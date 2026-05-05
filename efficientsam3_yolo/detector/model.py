@@ -38,6 +38,7 @@ class EfficientSAM3YOLO(nn.Module):
         conf_threshold=0.25,
         iou_threshold=0.45,
         max_detections=300,
+        input_size=(1008, 1008),
     ):
         backbone = EfficientViTFeatureExtractor(
             checkpoint_path=checkpoint_path,
@@ -57,6 +58,7 @@ class EfficientSAM3YOLO(nn.Module):
             iou_threshold=iou_threshold,
             max_detections=max_detections,
             reg_max=reg_max,
+            input_size=input_size,
         )
         return cls(backbone, fpn, head, postprocessor)
 
@@ -72,6 +74,7 @@ class EfficientSAM3YOLO(nn.Module):
             conf_threshold=model_cfg["postprocess"]["conf_threshold"],
             iou_threshold=model_cfg["postprocess"]["iou_threshold"],
             max_detections=model_cfg["postprocess"]["max_detections"],
+            input_size=tuple(model_cfg["input_size"]),
         )
 
     def forward(self, x):
@@ -87,7 +90,6 @@ class EfficientSAM3YOLO(nn.Module):
         """
         Inference forward: returns List[List[Detection]].
         """
-        self.eval()
         with torch.no_grad():
             features = self.backbone(x)
             fpn_out = self.fpn([features["p3"], features["p4"], features["p5"]])

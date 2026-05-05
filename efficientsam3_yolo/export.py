@@ -1,8 +1,14 @@
 import argparse
 import torch
-import numpy as np
 from efficientsam3_yolo.config import load_config
 from efficientsam3_yolo.detector.model import EfficientSAM3YOLO
+
+
+def safe_torch_load(path, map_location="cpu"):
+    # weights_only=False required: merged SAM3 checkpoint contains non-tensor config objects
+    # TODO: extract backbone-only weights to enable weights_only=True (CVE-2025-32772 class)
+    ckpt = torch.load(path, map_location=map_location, weights_only=False)
+    return ckpt
 
 
 def export_onnx(model, output_path, img_size=1008, dynamic_batch=True):
@@ -87,7 +93,7 @@ def main():
     model = EfficientSAM3YOLO.from_config(config)
     model.to(device)
 
-    ckpt = torch.load(args.weights, map_location=device, weights_only=False)
+    ckpt = safe_torch_load(args.weights, map_location=device)
     state_dict = ckpt["model"] if "model" in ckpt else ckpt
     model.load_state_dict(state_dict, strict=False)
 

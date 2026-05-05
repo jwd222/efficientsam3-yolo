@@ -14,6 +14,13 @@ from efficientsam3_yolo.detector.model import EfficientSAM3YOLO
 from efficientsam3_yolo.utils.visualization import draw_detections
 
 
+def safe_torch_load(path, map_location="cpu"):
+    # weights_only=False required: merged SAM3 checkpoint contains non-tensor config objects
+    # TODO: extract backbone-only weights to enable weights_only=True (CVE-2025-32772 class)
+    ckpt = torch.load(path, map_location=map_location, weights_only=False)
+    return ckpt
+
+
 class VideoDetector:
     """
     Video/image inference wrapper.
@@ -43,7 +50,7 @@ class VideoDetector:
         self.model.eval()
 
     def load_weights(self, weights_path):
-        ckpt = torch.load(weights_path, map_location=self.device, weights_only=False)
+        ckpt = safe_torch_load(weights_path, map_location=self.device)
         if "model" in ckpt:
             state_dict = ckpt["model"]
         else:

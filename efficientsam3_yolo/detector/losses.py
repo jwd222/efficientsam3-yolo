@@ -46,10 +46,7 @@ def bbox_iou(box1, box2, xywh=True, GIoU=False, DIoU=False, CIoU=True, eps=1e-7)
     return iou
 
 
-def dfl_loss(pred_dist, target_left, target_right, weight_left, weight_right):
-    loss_left = F.cross_entropy(pred_dist, target_left.long(), reduction="none") * weight_left
-    loss_right = F.cross_entropy(pred_dist, target_right.long(), reduction="none") * weight_right
-    return (loss_left + loss_right)
+
 
 
 class TaskAlignedAssigner:
@@ -65,10 +62,10 @@ class TaskAlignedAssigner:
         """
         Args:
             pd_scores: (num_anchors, num_classes) classification logits
-            pd_bboxes: (num_anchors, 4) predicted bboxes in xywh format
-            anc_points: (num_anchors, 2) anchor center points
+            pd_bboxes: (num_anchors, 4) predicted bboxes in xyxy format
+            anc_points: (num_anchors, 2) anchor center points in grid coordinates
             gt_labels: (num_gt,) ground truth class labels
-            gt_bboxes: (num_gt, 4) ground truth bboxes in xywh format
+            gt_bboxes: (num_gt, 4) ground truth bboxes in xyxy format
         Returns:
             target_labels: (num_anchors,)
             target_bboxes: (num_anchors, 4)
@@ -96,14 +93,15 @@ class TaskAlignedAssigner:
                 continue
             bbox_score = pd_scores[:, gt_cls].sigmoid()
             iou = bbox_iou(
-                pd_bboxes.unsqueeze(1), gt_bboxes[gt_idx].unsqueeze(0), xywh=True, CIoU=True
+                pd_bboxes.unsqueeze(1), gt_bboxes[gt_idx].unsqueeze(0), xywh=False, CIoU=True
             ).squeeze(-1)
             align_metric[:, gt_idx] = bbox_score.pow(self.alpha) * iou.pow(self.beta)
             overlaps[:, gt_idx] = iou
 
         for gt_idx in range(num_gt):
-            threshold = align_metric[:, gt_idx].max()
-            pos_mask[:, gt_idx] = align_metric[:, gt_idx] >= threshold
+            if align_metric[:, gt_idx].max() > 0:
+                _, topk_idx = align_metric[:, gt_idx].topk(self.topk, dim=0)
+                pos_mask[topk_idx, gt_idx] = True
 
         fg_mask = pos_mask.any(dim=-1)
 
@@ -151,7 +149,7 @@ class DetectionLoss(nn.Module):
             sy = torch.arange(h, device=cls_feat.device, dtype=torch.float) + 0.5
             sx = torch.arange(w, device=cls_feat.device, dtype=torch.float) + 0.5
             sy, sx = torch.meshgrid(sy, sx, indexing="ij")
-            anchor_points.append(torch.stack([sx, sy], dim=-1).reshape(-1, 2) * strides[i])
+            anchor_points.append(torch.stack([sx, sy], dim=-1).reshape(-1, 2))
             stride_t.append(torch.full((h * w,), strides[i], device=cls_feat.device, dtype=torch.float))
         return torch.cat(anchor_points), torch.cat(stride_t)
 
@@ -178,9 +176,9 @@ class DetectionLoss(nn.Module):
         return torch.cat([lt, rb], dim=-1)
 
     @staticmethod
-    def _bbox2dist(anchor_points, bbox, reg_max):
-        lt = anchor_points - bbox[..., :2]
-        rb = bbox[..., 2:] - anchor_points
+    def _bbox2dist(anchor_points, bbox_xyxy, reg_max):
+        lt = anchor_points - bbox_xyxy[..., :2]
+        rb = bbox_xyxy[..., 2:] - anchor_points
         lt = lt.clamp(0, reg_max - 1.01)
         rb = rb.clamp(0, reg_max - 1.01)
         return torch.cat([lt, rb], dim=-1)
@@ -214,10 +212,15 @@ class DetectionLoss(nn.Module):
                 continue
 
             gt_labels = gt_b[:, 0]
-            gt_bboxes = gt_b[:, 1:5]
+            gt_bboxes_xywh = gt_b[:, 1:5]
+            
+            gt_bboxes_xyxy = torch.cat([
+                gt_bboxes_xywh[:, :2] - gt_bboxes_xywh[:, 2:] / 2,
+                gt_bboxes_xywh[:, :2] + gt_bboxes_xywh[:, 2:] / 2,
+            ], dim=-1)
 
             target_labels, target_bboxes, target_scores = self.assigner(
-                pred_scores[b], pred_bboxes[b], anchor_points, gt_labels, gt_bboxes
+                pred_scores[b], pred_bboxes[b], anchor_points, gt_labels, gt_bboxes_xyxy
             )
 
             fg_mask = target_scores.sum(dim=-1) > 0
@@ -230,7 +233,8 @@ class DetectionLoss(nn.Module):
                 loss_box = bbox_iou(pred_bboxes[b][fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
                 total_box += loss_box.sum()
 
-                target_dist = self._bbox2dist(anchor_points[fg_mask], target_bboxes[fg_mask], self.reg_max)
+                gt_bboxes_grid = target_bboxes[fg_mask] / stride_tensor[fg_mask].unsqueeze(-1)
+                target_dist = self._bbox2dist(anchor_points[fg_mask], gt_bboxes_grid, self.reg_max)
                 target_left = target_dist[..., :2].long().clamp(0, self.reg_max - 1)
                 target_right = (target_dist[..., 2:] - 1).long().clamp(0, self.reg_max - 1)
                 weight_right = (target_dist[..., 2:] - target_dist[..., 2:].floor()).clamp(0)

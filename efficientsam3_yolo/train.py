@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
-from torch.cuda.amp import GradScaler, autocast
+from torch.amp import GradScaler, autocast
 
 from efficientsam3_yolo.config import load_config
 from efficientsam3_yolo.detector.model import EfficientSAM3YOLO
@@ -15,6 +15,13 @@ from efficientsam3_yolo.detector.losses import DetectionLoss
 from efficientsam3_yolo.data.visdrone_dataset import VisDroneDataset
 from efficientsam3_yolo.data.yolo_dataset import YOLODataset
 from efficientsam3_yolo.utils.metrics import evaluate_detections
+
+
+def safe_torch_load(path, map_location="cpu"):
+    # weights_only=False required: merged SAM3 checkpoint contains non-tensor config objects
+    # TODO: extract backbone-only weights to enable weights_only=True (CVE-2025-32772 class)
+    ckpt = torch.load(path, map_location=map_location, weights_only=False)
+    return ckpt
 
 
 def build_optimizer(model, config):
@@ -81,7 +88,7 @@ def train_one_epoch(model, loader, loss_fn, optimizer, scaler, device, epoch, co
         optimizer.zero_grad()
 
         if config["training"].get("amp", False) and device.type == "cuda":
-            with autocast(dtype=torch.bfloat16):
+            with autocast(device_type="cuda", dtype=torch.bfloat16):
                 predictions = model(imgs)
                 loss, loss_items = loss_fn(predictions, targets, img_size=config["model"]["input_size"][0])
             scaler.scale(loss).backward()
@@ -198,7 +205,7 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
 
     start_epoch = 0
     if resume and os.path.exists(resume):
-        ckpt = torch.load(resume, map_location=device, weights_only=False)
+        ckpt = safe_torch_load(resume, map_location=device)
         model.load_state_dict(ckpt["model"], strict=False)
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])

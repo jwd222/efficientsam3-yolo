@@ -8,11 +8,12 @@ class DetectionPostprocessor:
     DFL decode -> confidence filter -> NMS -> scale to original image.
     """
 
-    def __init__(self, conf_threshold=0.25, iou_threshold=0.45, max_detections=300, reg_max=16):
+    def __init__(self, conf_threshold=0.25, iou_threshold=0.45, max_detections=300, reg_max=16, input_size=(1008, 1008)):
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.max_detections = max_detections
         self.reg_max = reg_max
+        self.input_size = input_size
 
         proj = torch.arange(reg_max, dtype=torch.float)
         self.register_buffer_proj(proj)
@@ -86,8 +87,8 @@ class DetectionPostprocessor:
             dets = []
             for k in keep:
                 x1, y1, x2, y2 = bboxes_b[k].tolist()
-                scale_x = img_shape[1] / 1008 if img_shape else 1.0
-                scale_y = img_shape[0] / 1008 if img_shape else 1.0
+                scale_x = img_shape[1] / self.input_size[1] if img_shape else 1.0
+                scale_y = img_shape[0] / self.input_size[0] if img_shape else 1.0
                 dets.append({
                     "bbox": [x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y],
                     "score": conf[k].item(),
