@@ -1,0 +1,59 @@
+model:
+  backbone: efficientvit_b2
+  checkpoint: "path/to/efficient_sam3_efficientvit_l_sa_1b_1p.pt"
+  freeze_backbone: true
+  input_size: [1008, 1008]
+  preprocess:
+    mean: [0.5, 0.5, 0.5]
+    std: [0.5, 0.5, 0.5]
+
+  fpn:
+    in_channels: [96, 192, 384]
+    out_channels: 256
+
+  head:
+    num_classes: 10
+    reg_max: 16
+    strides: [8, 16, 32]
+
+  postprocess:
+    conf_threshold: 0.25
+    iou_threshold: 0.45
+    max_detections: 300
+
+data:
+  visdrone:
+    root: "data/visdrone"
+    train_split: "train"
+    val_split: "val"
+  custom:
+    train: "data/custom/train"
+    val: "data/custom/val"
+
+  augmentations:
+    mosaic: true
+    mixup: 0.1
+    hsv_h: 0.015
+    hsv_s: 0.7
+    hsv_v: 0.4
+    degrees: 0.0
+    translate: 0.1
+    scale: 0.5
+    fliplr: 0.5
+    flipud: 0.0
+
+training:
+  batch_size: 8
+  epochs: 100
+  optimizer: adamw
+  lr: 0.001
+  weight_decay: 0.0005
+  warmup_epochs: 5
+  scheduler: cosine
+  amp: true
+  grad_clip: 10.0
+  num_workers: 4
+  save_freq: 10
+
+  phase2_epochs: 50
+  phase2_lr: 0.0001
