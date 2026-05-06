@@ -52,7 +52,7 @@ def build_scheduler(optimizer, config, epochs, lr):
     return None
 
 
-def build_dataloader(config, split="train"):
+def build_dataloader(config, split="train", batch_size=None):
     data_cfg = config["data"]
     train_cfg = config["training"]
     img_size = config["model"]["input_size"][0]
@@ -73,7 +73,8 @@ def build_dataloader(config, split="train"):
         raise FileNotFoundError(f"No dataset found for split '{split}'")
 
     num_workers = train_cfg.get("num_workers", 4)
-    batch_size = train_cfg["batch_size"]
+    if batch_size is None:
+        batch_size = train_cfg["batch_size"]
     shuffle = split == "train"
 
     collate_fn = dataset.collate_fn
@@ -225,7 +226,11 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
     scheduler = build_scheduler(optimizer, config, epochs, lr)
     scaler = GradScaler(enabled=train_cfg.get("amp", False) and device.type == "cuda")
 
-    train_loader = build_dataloader(config, split="train")
+    if phase == 2:
+        phase2_bs = train_cfg.get("phase2_batch_size", train_cfg["batch_size"])
+        train_loader = build_dataloader(config, split="train", batch_size=phase2_bs)
+    else:
+        train_loader = build_dataloader(config, split="train")
     val_loader = build_dataloader(config, split="val")
 
     os.makedirs(output_dir, exist_ok=True)
@@ -233,7 +238,8 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
     best_map = 0.0
     save_freq = train_cfg.get("save_freq", 10)
 
-    print(f"Phase {phase}: {epochs} epochs, lr={lr:.6f}, bs={train_cfg['batch_size']}")
+    eff_bs = phase2_bs if phase == 2 else train_cfg["batch_size"]
+    print(f"Phase {phase}: {epochs} epochs, lr={lr:.6f}, bs={eff_bs}")
     if phase == 2:
         backbone_lr_ratio = train_cfg.get("phase2_backbone_lr_ratio", 0.1)
         print(f"  Backbone LR: {lr * backbone_lr_ratio:.6f}, Head LR: {lr:.6f}")
@@ -244,10 +250,11 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
     if resume and os.path.exists(resume):
         ckpt = safe_torch_load(resume, map_location=device)
         model.load_state_dict(ckpt["model"], strict=False)
-        if "optimizer" in ckpt:
-            optimizer.load_state_dict(ckpt["optimizer"])
-        if "epoch" in ckpt:
-            start_epoch = ckpt["epoch"] + 1
+        if phase == 1:
+            if "optimizer" in ckpt:
+                optimizer.load_state_dict(ckpt["optimizer"])
+            if "epoch" in ckpt:
+                start_epoch = ckpt["epoch"] + 1
         if "best_map" in ckpt:
             best_map = ckpt["best_map"]
         print(f"Resumed from epoch {start_epoch}, best mAP={best_map:.4f}")

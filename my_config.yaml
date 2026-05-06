@@ -58,3 +58,4 @@ training:
   phase2_epochs: 50
   phase2_lr: 0.0005
   phase2_backbone_lr_ratio: 0.1
+  phase2_batch_size: 12
