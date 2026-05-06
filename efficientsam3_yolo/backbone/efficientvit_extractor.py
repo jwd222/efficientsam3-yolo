@@ -36,22 +36,44 @@ class EfficientViTFeatureExtractor(nn.Module):
         if isinstance(ckpt, dict) and "model" in ckpt:
             ckpt = ckpt["model"]
 
+        OUTER_PREFIXES = [
+            "detector.backbone.vision_backbone.trunk.model.",
+            "backbone.vision_backbone.trunk.model.",
+        ]
+        INNER_PREFIXES = [
+            "backbone.model.",
+        ]
+        BACKBONE_KEY_PREFIXES = ("input_stem.", "stages.")
+
         backbone_sd = {}
         for k, v in ckpt.items():
-            for prefix in [
-                "detector.backbone.vision_backbone.trunk.model.",
-                "backbone.vision_backbone.trunk.model.",
-            ]:
+            matched_outer = None
+            for prefix in OUTER_PREFIXES:
                 if k.startswith(prefix):
-                    clean_key = k[len(prefix):]
-                    backbone_sd[clean_key] = v
+                    matched_outer = prefix
+                    break
+            if matched_outer is None:
+                continue
+
+            clean_key = k[len(matched_outer):]
+
+            for inner in INNER_PREFIXES:
+                if clean_key.startswith(inner):
+                    clean_key = clean_key[len(inner):]
                     break
 
+            if clean_key.startswith(BACKBONE_KEY_PREFIXES):
+                backbone_sd[clean_key] = v
+
         missing, unexpected = self.backbone.load_state_dict(backbone_sd, strict=False)
+        loaded = len(backbone_sd) - len(unexpected)
         print(
-            f"Backbone loaded: {len(backbone_sd)} keys, "
+            f"Backbone loaded: {loaded}/{len(backbone_sd)} keys matched, "
             f"missing={len(missing)}, unexpected={len(unexpected)}"
         )
+        if len(missing) > 0 or len(unexpected) > 0:
+            print(f"  Sample missing: {missing[:3]}")
+            print(f"  Sample unexpected: {unexpected[:3]}")
 
     @torch.no_grad()
     def forward(self, x):

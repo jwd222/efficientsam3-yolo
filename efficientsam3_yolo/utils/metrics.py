@@ -41,6 +41,7 @@ def evaluate_detections(predictions, targets, num_classes, iou_threshold=0.5):
             if len(pred_cls) == 0:
                 continue
             if len(gt_cls) == 0:
+                all_tp.extend([0.0] * len(pred_cls))
                 all_fp.extend([1.0] * len(pred_cls))
                 all_scores.extend([p["score"] for p in pred_cls])
                 continue

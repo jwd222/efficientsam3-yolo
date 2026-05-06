@@ -133,6 +133,10 @@ def validate(model, loader, device, config):
     all_targets = []
     num_classes = config["model"]["head"]["num_classes"]
 
+    # Temporarily lower conf threshold for eval diagnostics
+    orig_conf = model.postprocessor.conf_threshold
+    model.postprocessor.conf_threshold = 0.05
+
     for imgs, targets in loader:
         imgs = imgs.to(device)
         img_shape = (config["model"]["input_size"][0], config["model"]["input_size"][1])
@@ -155,6 +159,19 @@ def validate(model, loader, device, config):
                     img_gt.append({"bbox": [x1.item(), y1.item(), x2.item(), y2.item()],
                                    "class_id": int(t[1])})
             all_targets.append(img_gt)
+
+    model.postprocessor.conf_threshold = orig_conf
+
+    # Diagnostic: raw confidence stats before filtering
+    total_dets = sum(len(p) for p in all_predictions)
+    total_gt = sum(len(t) for t in all_targets)
+    if total_dets > 0:
+        all_scores = [d["score"] for img_dets in all_predictions for d in img_dets]
+        avg_conf = sum(all_scores) / len(all_scores)
+        max_conf = max(all_scores)
+        print(f"  [Diag] dets={total_dets} gt={total_gt} avg_conf={avg_conf:.4f} max_conf={max_conf:.4f}")
+    else:
+        print(f"  [Diag] dets=0 gt={total_gt} — no detections above conf_threshold")
 
     mAP, _ = evaluate_detections(all_predictions, all_targets, num_classes, iou_threshold=0.5)
     return mAP
@@ -230,6 +247,12 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
         if scheduler is not None:
             scheduler.step()
 
+        # Run validation every 2 epochs (separate from checkpoint saves)
+        if (epoch + 1) % 2 == 0:
+            mAP = validate(model, val_loader, device, config)
+            print(f"  Val mAP@0.5: {mAP:.4f}")
+
+        # Save checkpoint every save_freq epochs or at end
         if (epoch + 1) % save_freq == 0 or (epoch + 1) == epochs:
             mAP = validate(model, val_loader, device, config)
             print(f"  Val mAP@0.5: {mAP:.4f}")
