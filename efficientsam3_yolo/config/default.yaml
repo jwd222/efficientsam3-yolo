@@ -1,6 +1,6 @@
 model:
   backbone: efficientvit_b2
-  checkpoint: "path/to/efficient_sam3_efficientvit_l_sa_1b_1p.pt"
+  checkpoint: "sam3_checkpoints/efficient_sam3_efficientvit_l_sa_1b_1p.pt"
   freeze_backbone: true
   input_size: [1008, 1008]
   preprocess:

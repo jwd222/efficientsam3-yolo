@@ -93,7 +93,7 @@ class TaskAlignedAssigner:
                 continue
             bbox_score = pd_scores[:, gt_cls].sigmoid()
             iou = bbox_iou(
-                pd_bboxes.unsqueeze(1), gt_bboxes[gt_idx].unsqueeze(0), xywh=False, CIoU=True
+                pd_bboxes.unsqueeze(1), gt_bboxes[gt_idx].unsqueeze(0), xywh=False, CIoU=False
             ).squeeze(-1)
             align_metric[:, gt_idx] = bbox_score.pow(self.alpha) * iou.pow(self.beta)
             overlaps[:, gt_idx] = iou
@@ -231,7 +231,7 @@ class DetectionLoss(nn.Module):
                 total_cls += loss_cls
 
                 loss_box = bbox_iou(pred_bboxes[b][fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
-                total_box += loss_box.sum()
+                total_box += (1.0 - loss_box).sum()
 
                 gt_bboxes_grid = target_bboxes[fg_mask] / stride_tensor[fg_mask].unsqueeze(-1)
                 target_dist = self._bbox2dist(anchor_points[fg_mask], gt_bboxes_grid, self.reg_max)
@@ -241,21 +241,13 @@ class DetectionLoss(nn.Module):
                 weight_left = (1 - weight_right).clamp(0)
 
                 pred_dist_fg = pred_dist[b][fg_mask].reshape(-1, 4, self.reg_max)
-                tl = target_left.reshape(-1, 2)
-                tr = target_right.reshape(-1, 2)
-                wl = weight_left.reshape(-1, 2)
-                wr = weight_right.reshape(-1, 2)
 
                 loss_dfl = torch.zeros(1, device=device)
                 for dim_idx in range(4):
                     dist_idx = dim_idx // 2
-                    target_l = tl[:, dist_idx]
-                    target_r = tr[:, dist_idx]
-                    w_l = wl[:, dist_idx]
-                    w_r = wr[:, dist_idx]
                     loss_dfl = loss_dfl + (
-                        F.cross_entropy(pred_dist_fg[:, dim_idx], target_l, reduction="none") * w_l +
-                        F.cross_entropy(pred_dist_fg[:, dim_idx], target_r, reduction="none") * w_r
+                        F.cross_entropy(pred_dist_fg[:, dim_idx], target_left[:, dist_idx], reduction="none") * weight_left[:, dist_idx] +
+                        F.cross_entropy(pred_dist_fg[:, dim_idx], target_right[:, dist_idx], reduction="none") * weight_right[:, dist_idx]
                     ).sum()
                 total_dfl += loss_dfl
 

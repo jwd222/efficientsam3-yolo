@@ -68,7 +68,8 @@ def build_dataloader(config, split="train"):
 
     collate_fn = dataset.collate_fn
     return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, num_workers=num_workers,
-                     pin_memory=True, collate_fn=collate_fn, drop_last=split == "train")
+                     pin_memory=True, collate_fn=collate_fn, drop_last=split == "train",
+                     persistent_workers=True, prefetch_factor=2)
 
 
 def train_one_epoch(model, loader, loss_fn, optimizer, scaler, device, epoch, config, grad_clip=10.0):
