@@ -9,7 +9,7 @@ from ..backbone.efficientvit_extractor import EfficientViTFeatureExtractor
 
 class EfficientSAM3YOLO(nn.Module):
     """
-    Full detection model: EfficientViT-B2 (frozen) + PAN-FPN + YOLO Head.
+    Full detection model: EfficientViT-B2 + PAN-FPN + YOLO Head.
 
     Usage:
         model = EfficientSAM3YOLO.from_checkpoint(
@@ -98,6 +98,46 @@ class EfficientSAM3YOLO(nn.Module):
         if self.postprocessor is not None:
             return self.postprocessor(predictions, self.strides, img_shape)
         return predictions
+
+    def unfreeze_backbone(self):
+        """Enable backbone training (call before phase 2)."""
+        self.backbone.unfreeze()
+
+    def get_param_groups(self, lr, backbone_lr_ratio=0.1, weight_decay=0.0005):
+        """
+        Return param groups with differential LR for backbone vs head.
+
+        Args:
+            lr: base learning rate for FPN + head
+            backbone_lr_ratio: fraction of base LR for backbone (e.g. 0.1)
+            weight_decay: weight decay
+        Returns:
+            list of param group dicts
+        """
+        backbone_params = []
+        head_params = []
+        for name, param in self.named_parameters():
+            if not param.requires_grad:
+                continue
+            if "backbone" in name:
+                backbone_params.append(param)
+            else:
+                head_params.append(param)
+
+        param_groups = []
+        if backbone_params:
+            param_groups.append({
+                "params": backbone_params,
+                "lr": lr * backbone_lr_ratio,
+                "name": "backbone",
+            })
+        if head_params:
+            param_groups.append({
+                "params": head_params,
+                "lr": lr,
+                "name": "head",
+            })
+        return param_groups
 
     def get_trainable_params(self):
         return [p for p in self.parameters() if p.requires_grad]

@@ -31,6 +31,12 @@ class EfficientViTFeatureExtractor(nn.Module):
             for param in self.parameters():
                 param.requires_grad = False
 
+    def unfreeze(self):
+        """Enable gradient computation for backbone parameters (used in phase 2)."""
+        self.train()
+        for param in self.parameters():
+            param.requires_grad = True
+
     def _load_weights(self, checkpoint_path):
         ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         if isinstance(ckpt, dict) and "model" in ckpt:
@@ -75,7 +81,6 @@ class EfficientViTFeatureExtractor(nn.Module):
             print(f"  Sample missing: {missing[:3]}")
             print(f"  Sample unexpected: {unexpected[:3]}")
 
-    @torch.no_grad()
     def forward(self, x):
         outputs = self.backbone(x)
         return {

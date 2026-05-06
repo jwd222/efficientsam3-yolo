@@ -205,15 +205,20 @@ class DetectionLoss(nn.Module):
         total_box = torch.zeros(1, device=device)
         total_dfl = torch.zeros(1, device=device)
         num_pos = 0
+        num_total = 0
 
         for b in range(batch_size):
             gt_b = gt_per_image[b]
+            num_total += pred_scores[b].shape[0]
+
             if gt_b.shape[0] == 0:
+                bg_targets = torch.zeros_like(pred_scores[b])
+                total_cls += self.bce(pred_scores[b], bg_targets).sum()
                 continue
 
             gt_labels = gt_b[:, 0]
             gt_bboxes_xywh = gt_b[:, 1:5]
-            
+
             gt_bboxes_xyxy = torch.cat([
                 gt_bboxes_xywh[:, :2] - gt_bboxes_xywh[:, 2:] / 2,
                 gt_bboxes_xywh[:, :2] + gt_bboxes_xywh[:, 2:] / 2,
@@ -223,13 +228,12 @@ class DetectionLoss(nn.Module):
                 pred_scores[b], pred_bboxes[b], anchor_points, gt_labels, gt_bboxes_xyxy
             )
 
+            total_cls += self.bce(pred_scores[b], target_scores).sum()
+
             fg_mask = target_scores.sum(dim=-1) > 0
             num_pos += fg_mask.sum()
 
             if fg_mask.sum() > 0:
-                loss_cls = self.bce(pred_scores[b][fg_mask], target_scores[fg_mask]).sum()
-                total_cls += loss_cls
-
                 loss_box = bbox_iou(pred_bboxes[b][fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
                 total_box += (1.0 - loss_box).sum()
 
@@ -252,9 +256,10 @@ class DetectionLoss(nn.Module):
                 total_dfl += loss_dfl
 
         num_pos = max(float(num_pos), 1.0)
-        total_cls /= num_pos
+        num_total = max(float(num_total), 1.0)
+        total_cls /= num_total
         total_box /= num_pos
         total_dfl /= num_pos
 
-        loss = total_cls * 1.0 + total_box * 7.5 + total_dfl * 1.5
+        loss = total_cls * 0.5 + total_box * 7.5 + total_dfl * 1.5
         return loss, {"cls": total_cls, "box": total_box, "dfl": total_dfl}

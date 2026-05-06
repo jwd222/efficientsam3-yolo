@@ -18,27 +18,37 @@ from efficientsam3_yolo.utils.metrics import evaluate_detections
 
 
 def safe_torch_load(path, map_location="cpu"):
-    # weights_only=False required: merged SAM3 checkpoint contains non-tensor config objects
-    # TODO: extract backbone-only weights to enable weights_only=True (CVE-2025-32772 class)
     ckpt = torch.load(path, map_location=map_location, weights_only=False)
     return ckpt
 
 
-def build_optimizer(model, config):
-    params = model.get_trainable_params()
-    cfg = config["training"]
-    if cfg["optimizer"] == "adamw":
-        return torch.optim.AdamW(params, lr=cfg["lr"], weight_decay=cfg["weight_decay"])
-    elif cfg["optimizer"] == "sgd":
-        return torch.optim.SGD(params, lr=cfg["lr"], momentum=0.937, weight_decay=cfg["weight_decay"])
+def build_optimizer(model, config, phase=1):
+    train_cfg = config["training"]
+    weight_decay = train_cfg["weight_decay"]
+
+    if phase == 2:
+        backbone_lr_ratio = train_cfg.get("phase2_backbone_lr_ratio", 0.1)
+        param_groups = model.get_param_groups(
+            lr=train_cfg["lr"],
+            backbone_lr_ratio=backbone_lr_ratio,
+            weight_decay=weight_decay,
+        )
     else:
-        raise ValueError(f"Unknown optimizer: {cfg['optimizer']}")
+        params = model.get_trainable_params()
+        param_groups = [{"params": params}]
+
+    if train_cfg["optimizer"] == "adamw":
+        return torch.optim.AdamW(param_groups, lr=train_cfg["lr"], weight_decay=weight_decay)
+    elif train_cfg["optimizer"] == "sgd":
+        return torch.optim.SGD(param_groups, lr=train_cfg["lr"], momentum=0.937, weight_decay=weight_decay)
+    else:
+        raise ValueError(f"Unknown optimizer: {train_cfg['optimizer']}")
 
 
-def build_scheduler(optimizer, config, epochs):
+def build_scheduler(optimizer, config, epochs, lr):
     cfg = config["training"]
     if cfg["scheduler"] == "cosine":
-        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=cfg.get("lr") * 0.01)
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * 0.01)
     return None
 
 
@@ -74,7 +84,8 @@ def build_dataloader(config, split="train"):
 
 def train_one_epoch(model, loader, loss_fn, optimizer, scaler, device, epoch, config, grad_clip=10.0):
     model.train()
-    model.backbone.eval()
+    if hasattr(model.backbone, 'unfreeze') and not any(p.requires_grad for p in model.backbone.parameters()):
+        model.backbone.eval()
 
     total_loss = 0.0
     cls_loss_sum = 0.0
@@ -133,10 +144,6 @@ def validate(model, loader, device, config):
     all_targets = []
     num_classes = config["model"]["head"]["num_classes"]
 
-    # Temporarily lower conf threshold for eval diagnostics
-    orig_conf = model.postprocessor.conf_threshold
-    model.postprocessor.conf_threshold = 0.05
-
     for imgs, targets in loader:
         imgs = imgs.to(device)
         img_shape = (config["model"]["input_size"][0], config["model"]["input_size"][1])
@@ -160,9 +167,6 @@ def validate(model, loader, device, config):
                                    "class_id": int(t[1])})
             all_targets.append(img_gt)
 
-    model.postprocessor.conf_threshold = orig_conf
-
-    # Diagnostic: raw confidence stats before filtering
     total_dets = sum(len(p) for p in all_predictions)
     total_gt = sum(len(t) for t in all_targets)
     if total_dets > 0:
@@ -171,7 +175,7 @@ def validate(model, loader, device, config):
         max_conf = max(all_scores)
         print(f"  [Diag] dets={total_dets} gt={total_gt} avg_conf={avg_conf:.4f} max_conf={max_conf:.4f}")
     else:
-        print(f"  [Diag] dets=0 gt={total_gt} — no detections above conf_threshold")
+        print(f"  [Diag] dets=0 gt={total_gt} -- no detections above conf_threshold")
 
     mAP, _ = evaluate_detections(all_predictions, all_targets, num_classes, iou_threshold=0.5)
     return mAP
@@ -185,6 +189,12 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
 
     model = EfficientSAM3YOLO.from_config(config)
     model.to(device)
+
+    if phase == 2:
+        model.unfreeze_backbone()
+        backbone_count = sum(1 for p in model.backbone.parameters() if p.requires_grad)
+        head_count = sum(1 for p in model.parameters() if p.requires_grad) - backbone_count
+        print(f"Phase 2: unfroze backbone ({backbone_count} params), head ({head_count} params)")
 
     head_cfg = config["model"]["head"]
     loss_fn = DetectionLoss(
@@ -201,12 +211,18 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
         epochs = train_cfg.get("phase2_epochs", 50)
         lr = train_cfg.get("phase2_lr", 0.0001)
 
-    optimizer = build_optimizer(model, config)
+    optimizer = build_optimizer(model, config, phase=phase)
     if phase == 2:
+        backbone_lr_ratio = train_cfg.get("phase2_backbone_lr_ratio", 0.1)
         for pg in optimizer.param_groups:
-            pg["lr"] = lr
+            if pg.get("name") == "head":
+                pg["lr"] = lr
+            elif pg.get("name") == "backbone":
+                pg["lr"] = lr * backbone_lr_ratio
+            else:
+                pg["lr"] = lr
 
-    scheduler = build_scheduler(optimizer, config, epochs)
+    scheduler = build_scheduler(optimizer, config, epochs, lr)
     scaler = GradScaler(enabled=train_cfg.get("amp", False) and device.type == "cuda")
 
     train_loader = build_dataloader(config, split="train")
@@ -218,6 +234,9 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
     save_freq = train_cfg.get("save_freq", 10)
 
     print(f"Phase {phase}: {epochs} epochs, lr={lr:.6f}, bs={train_cfg['batch_size']}")
+    if phase == 2:
+        backbone_lr_ratio = train_cfg.get("phase2_backbone_lr_ratio", 0.1)
+        print(f"  Backbone LR: {lr * backbone_lr_ratio:.6f}, Head LR: {lr:.6f}")
     print(f"Train dataset: {len(train_loader.dataset)} images")
     print(f"Val dataset: {len(val_loader.dataset)} images")
 
@@ -247,12 +266,10 @@ def train(config_path=None, phase=1, resume=None, output_dir="runs/yolo_train"):
         if scheduler is not None:
             scheduler.step()
 
-        # Run validation every 2 epochs (separate from checkpoint saves)
         if (epoch + 1) % 2 == 0:
             mAP = validate(model, val_loader, device, config)
             print(f"  Val mAP@0.5: {mAP:.4f}")
 
-        # Save checkpoint every save_freq epochs or at end
         if (epoch + 1) % save_freq == 0 or (epoch + 1) == epochs:
             mAP = validate(model, val_loader, device, config)
             print(f"  Val mAP@0.5: {mAP:.4f}")

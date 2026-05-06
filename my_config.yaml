@@ -43,7 +43,7 @@ data:
     flipud: 0.0
 
 training:
-  batch_size: 32
+  batch_size: 8
   epochs: 100
   optimizer: adamw
   lr: 0.001
@@ -56,4 +56,5 @@ training:
   save_freq: 10
 
   phase2_epochs: 50
-  phase2_lr: 0.0001
+  phase2_lr: 0.0005
+  phase2_backbone_lr_ratio: 0.1
